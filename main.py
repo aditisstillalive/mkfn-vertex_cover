@@ -16,6 +16,8 @@ Pipeline per graph:
                  complement; a colour class is a clique of G, grown as one
                  bitmask, and only classes able to beat the incumbent are
                  branched on.
+Input that departs from the brief's exact format falls back to a tolerant
+whitespace parser (solve_tolerant) feeding the same kernel and search.
 """
 import os
 
@@ -26,8 +28,14 @@ BITS = [1 << i for i in range(64)]
 def _edge_table():
     """b"u v" -> (u, 1 << v) for every pair of vertex numbers below 40."""
     names = [str(i) for i in range(40)]
-    keys = "\n".join([a + " " + b for a in names for b in names]).encode().split(b"\n")
-    return dict(zip(keys, [(u, BITS[v]) for u in range(40) for v in range(40)]))
+    col = "\n".join(names)
+    # row u of the key grid is col with every line prefixed by "u "
+    keys = "\n".join([a + " " + col.replace("\n", "\n" + a + " ") for a in names])
+    table = dict(zip(keys.encode().split(b"\n"),
+                     zip(sorted(list(range(40)) * 40), BITS[:40] * 40)))
+    for a in names:
+        del table[(a + " " + a).encode()]   # a self-loop is no edge: tolerant path
+    return table
 
 
 def _transpose_masks():
@@ -156,12 +164,9 @@ def independence_number(n, adj):
 
 
 # ----------------------------------------------------------------- main ----
-def main():
-    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    name = next(f for f in os.listdir(in_dir) if f.endswith(".in"))
-    with open(os.path.join(in_dir, name), "rb") as fh:
-        lines = fh.read().split(b"\n")
+def solve_fast(data):
+    """The batch exactly as the brief writes it: one "u v" per line, LF ends."""
+    lines = data.split(b"\n")
     get = _edge_table().__getitem__
     t = int(lines[0])
     pos = 1
@@ -175,10 +180,48 @@ def main():
         pos += m
         X = pack(D)
         R = unpack(X | transpose(X))
-        # relabel by ascending degree: low labels are coloured first
-        order = sorted(range(n), key=[a.bit_count() for a in R[:n]].__getitem__)
-        T = unpack(transpose(pack([R[v] for v in order])))
-        out.append(n - independence_number(n, [T[v] for v in order]))
+        if n >= 20 and 4 * m < n * n:
+            # relabel by ascending degree: low labels are coloured first.
+            # (Small or dense graphs search fast in any order: skip the cost.)
+            order = sorted(range(n), key=[a.bit_count() for a in R[:n]].__getitem__)
+            T = unpack(transpose(pack([R[v] for v in order])))
+            R = [T[v] for v in order]
+        out.append(n - independence_number(n, R[:n]))
+    return out
+
+
+def solve_tolerant(data):
+    """Fallback for any input the fast path cannot read (stray spaces, CRs,
+    blank lines, self-loops): whitespace tokens, plain adjacency loop."""
+    vals = list(map(int, data.split()))
+    pos = 1
+    out = []
+    for _ in range(vals[0]):
+        n = vals[pos]
+        m = vals[pos + 1]
+        pos += 2
+        adj = [0] * n
+        for i in range(pos, pos + 2 * m, 2):
+            u = vals[i]
+            v = vals[i + 1]
+            if u != v:
+                adj[u] |= 1 << v
+                adj[v] |= 1 << u
+        pos += 2 * m
+        out.append(n - independence_number(n, adj))
+    return out
+
+
+def main():
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    name = next(f for f in os.listdir(in_dir) if f.endswith(".in"))
+    with open(os.path.join(in_dir, name), "rb") as fh:
+        data = fh.read()
+    try:
+        out = solve_fast(data)
+    except (KeyError, ValueError, IndexError):
+        out = solve_tolerant(data)
     with open(os.path.join(out_dir, name[:-3] + ".out"), "w") as fh:
         fh.write("\n".join(map(str, out)) + "\n")
 
